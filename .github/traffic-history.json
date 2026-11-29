@@ -2066,5 +2066,16 @@
       "count": 2,
       "uniques": 2
     }
+  },
+  {
+    "timestamp": "2026-11-28T00:00:00Z",
+    "clones": {
+      "count": 19,
+      "uniques": 11
+    },
+    "views": {
+      "count": 6,
+      "uniques": 1
+    }
   }
 ]
