@@ -1,0 +1,13 @@
+// expect: {"items":[],"meta":{"n":1},"values":[1]} {"items":[9],"meta":{"n":2},"values":[2]}
+let make = fn(n) => {
+    let row = json_parse("{}");
+    row["items"] = [];
+    row["meta"] = {n: n};
+    row["values"] = [n];
+    return row;
+};
+let first = make(1);
+let second = make(2);
+second["items"].push(9);
+print(json_stringify(first)); print(" ");
+println(json_stringify(second));

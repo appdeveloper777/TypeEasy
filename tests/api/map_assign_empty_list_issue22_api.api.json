@@ -1,0 +1,38 @@
+{
+  "entry": "map_assign_empty_list_issue22_api.te",
+  "health": "/health",
+  "workers": 2,
+  "cases": [
+    {
+      "name": "minimal parsed-map literal assignment preserves array across workers",
+      "path": "/api/redacted",
+      "expect": { "status": 200, "json": { "padron": [], "indicadores": { "count": 1 } } }
+    },
+    {
+      "name": "literal assignment remains an array on the next worker",
+      "path": "/api/redacted",
+      "expect": { "status": 200, "json": { "padron": [], "indicadores": { "count": 1 } } }
+    },
+    {
+      "name": "literal assignment survives worker reuse after teardown",
+      "path": "/api/redacted",
+      "expect": { "status": 200, "json": { "padron": [], "indicadores": { "count": 1 } } }
+    },
+    {
+      "name": "parsing empty list before assignment preserves JSON array",
+      "path": "/api/redacted-workaround",
+      "expect": { "status": 200, "json": { "padron": [], "indicadores": { "count": 1 } } }
+    },
+    {
+      "name": "collection literals capture locals and preserve runtime aliases",
+      "path": "/api/collections",
+      "expect": {
+        "status": 200,
+        "json": {
+          "replace": [], "insert": [], "nested": [{ "count": 7 }, []],
+          "map": { "count": 7 }, "items": [[], [7], { "count": 7 }], "alias": [7]
+        }
+      }
+    }
+  ]
+}
