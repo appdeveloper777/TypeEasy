@@ -14,6 +14,11 @@ on:
         description: "Tag existente a reconstruir (ej. refs/tags/v0.1.18)"
         required: false
         default: ""
+      cpu_profile:
+        description: "Perfil de CPU del paquete Windows"
+        type: choice
+        options: [standard, legacy]
+        default: standard
 
 permissions:
   contents: write
@@ -24,6 +29,7 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: source
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.release_ref || github.ref }}
@@ -33,6 +39,7 @@ jobs:
         shell: pwsh
         env:
           TYPEEASY_RELEASE_REF: ${{ inputs.release_ref }}
+          TYPEEASY_CPU_PROFILE: ${{ inputs.cpu_profile }}
         run: |
           $eventName = "${{ github.event_name }}"
           $refName = "${{ github.ref_name }}"
@@ -55,7 +62,19 @@ jobs:
             $version = "0.0.1"
           }
 
+          $profile = $env:TYPEEASY_CPU_PROFILE
+          if ([string]::IsNullOrWhiteSpace($profile)) { $profile = 'standard' }
+          if ($profile -notin @('standard', 'legacy')) { throw 'Perfil de CPU invalido' }
+          $packageVersion = $version
+          $cpuFlags = ''
+          if ($profile -eq 'legacy') {
+            $packageVersion = "$version-legacy"
+            $cpuFlags = '-march=x86-64-v2 -mno-avx -mno-avx2 -mno-bmi -mno-bmi2 -mno-fma'
+          }
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "package_version=$packageVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cpu_profile=$profile" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "cpu_flags=$cpuFlags" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           Write-Host "Version objetivo: $version"
 
       - name: Setup MSYS2 toolchain
@@ -96,7 +115,7 @@ jobs:
         id: openssl_libmariadb
         env:
           MARIADB_CC_VERSION: "3.4.8"
-          CFLAGS: "-std=gnu11"
+          CFLAGS: -std=gnu11 ${{ steps.meta.outputs.cpu_flags }}
         run: |
           set -euo pipefail
           # MSYS2 ships libmariadbclient compiled with Schannel; AWS NLB-fronted
@@ -156,10 +175,45 @@ jobs:
       - name: Build native TypeEasy and package folder
         shell: msys2 {0}
         env:
-          TYPEEASY_VERSION: ${{ steps.meta.outputs.version }}
+          TYPEEASY_VERSION: ${{ steps.meta.outputs.package_version }}
+          EXTRA_CFLAGS: ${{ steps.meta.outputs.cpu_flags }}
+          TE_WITH_SQLSERVER: ${{ steps.meta.outputs.cpu_profile == 'legacy' && '0' || 'auto' }}
         run: |
           bash scripts/build_native_windows.sh
-          bash scripts/package_windows_release.sh "${{ steps.meta.outputs.version }}"
+          bash scripts/package_windows_release.sh "${{ steps.meta.outputs.package_version }}"
+      - name: Audit Legacy CPU instructions
+        if: steps.meta.outputs.cpu_profile == 'legacy'
+        shell: msys2 {0}
+        env:
+          TYPEEASY_VERSION: ${{ steps.meta.outputs.package_version }}
+          LEGACY_CPU_FLAGS: ${{ steps.meta.outputs.cpu_flags }}
+          TYPEEASY_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          PKG="dist/windows/TypeEasy-${TYPEEASY_VERSION}-win64"
+          mkdir -p .smoke
+          for file in "$PKG/bin/typeeasy-bin.exe" "$PKG/plugins/sqlite/libte_sqlite.dll" "$PKG/bin/libmariadb.dll"; do
+            listing=".smoke/$(basename "$file").asm"
+            objdump -d --no-show-raw-insn "$file" > "$listing"
+            # Check VEX instructions, AVX registers and BMI instructions which
+            # cannot execute on the Ivy Bridge CPU used by the Legacy client.
+            # REP BSF (disassembled as TZCNT) is backward compatible on that CPU.
+            if grep -Ein '(%(ymm|zmm)[0-9]+|[[:space:]](v[a-z0-9]+|andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)([[:space:]]|$))' "$listing" > .smoke/unsupported-cpu.txt; then
+              head -n 20 .smoke/unsupported-cpu.txt
+              echo "Legacy CPU audit failed: $file" >&2
+              exit 1
+            fi
+          done
+          if compgen -G "$PKG/bin/libgmp*.dll" > /dev/null; then
+            echo 'Unexpected GMP dependency in Legacy package' >&2
+            exit 1
+          fi
+          printf '%s\n' 'TypeEasy Legacy: x86-64-v2 CPU, without AVX/AVX2/BMI/FMA.' \
+            "Compiler flags: $LEGACY_CPU_FLAGS" "Source commit: $TYPEEASY_SOURCE_COMMIT" \
+            'OpenSSL retains its standard runtime CPU dispatch.' \
+            'Validate startup and a sale on the actual client PC before rollout.' \
+            > "$PKG/LEGACY-CPU.txt"
+
       - name: Smoke test (let / var / const must not segfault)
         shell: msys2 {0}
         run: |
@@ -212,18 +266,38 @@ jobs:
 
           echo "Smoke tests OK"
         env:
-          TYPEEASY_VERSION: ${{ steps.meta.outputs.version }}
+          TYPEEASY_VERSION: ${{ steps.meta.outputs.package_version }}
 
       - name: Smoke test web + HTTP (ref_web y tests/api con el binario empaquetado)
         shell: bash
         env:
-          TYPEEASY_VERSION: ${{ steps.meta.outputs.version }}
+          TYPEEASY_VERSION: ${{ steps.meta.outputs.package_version }}
         run: |
           set -euo pipefail
           BIN="dist/windows/TypeEasy-${TYPEEASY_VERSION}-win64/bin/typeeasy-bin.exe"
           "$BIN" tests/lang/07_stdlib/ref_web.te | tr -d '\r' > ref_web.out
           diff <(tr -d '\r' < tests/lang/07_stdlib/ref_web.expected) ref_web.out
           python tools/te-test/run_api_tests.py tests/api --bin "$BIN" --port 18181
+
+      - name: Legacy decimal and repeated request regressions
+        if: steps.meta.outputs.cpu_profile == 'legacy'
+        shell: pwsh
+        env:
+          TYPEEASY_VERSION: ${{ steps.meta.outputs.package_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = (Get-Command python).Source
+          $teBin = (Resolve-Path "dist/windows/TypeEasy-$env:TYPEEASY_VERSION-win64/bin/typeeasy-bin.exe").Path
+          $env:TYPEEASY_BIN = $teBin
+          # Exercise the bundled DLLs rather than the development toolchain.
+          $env:PATH = "$(Split-Path $teBin);$env:SystemRoot\System32;$env:SystemRoot"
+          & $python tools/te-test/run_tests.py tests/lang/15_numeric --bin $teBin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m unittest discover -s tests/regress -p test_issue22_index_assignment.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TYPEEASY_NO_BC = '1'
+          & $python -m unittest discover -s tests/regress -p test_issue22_index_assignment.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install Inno Setup
         shell: pwsh
@@ -233,17 +307,17 @@ jobs:
       - name: Build installer and hashes
         shell: pwsh
         run: |
-          .\scripts\build_windows_installer.ps1 -Version "${{ steps.meta.outputs.version }}"
-          .\scripts\write_release_hashes.ps1 -Version "${{ steps.meta.outputs.version }}"
+          .\scripts\build_windows_installer.ps1 -Version "${{ steps.meta.outputs.package_version }}"
+          .\scripts\write_release_hashes.ps1 -Version "${{ steps.meta.outputs.package_version }}"
 
       - name: Upload workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: typeeasy-windows-v${{ steps.meta.outputs.version }}
+          name: typeeasy-windows-v${{ steps.meta.outputs.package_version }}
           path: |
-            dist/windows/TypeEasy-${{ steps.meta.outputs.version }}-win64.zip
-            dist/windows/TypeEasy-Setup-v${{ steps.meta.outputs.version }}.exe
-            dist/windows/SHA256SUMS-${{ steps.meta.outputs.version }}.txt
+            dist/windows/TypeEasy-${{ steps.meta.outputs.package_version }}-win64.zip
+            dist/windows/TypeEasy-Setup-v${{ steps.meta.outputs.package_version }}.exe
+            dist/windows/SHA256SUMS-${{ steps.meta.outputs.package_version }}.txt
 
       - name: Publish GitHub Release assets
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_ref, 'refs/tags/v')
@@ -251,8 +325,8 @@ jobs:
         with:
           tag_name: v${{ steps.meta.outputs.version }}
           files: |
-            dist/windows/TypeEasy-${{ steps.meta.outputs.version }}-win64.zip
-            dist/windows/TypeEasy-Setup-v${{ steps.meta.outputs.version }}.exe
-            dist/windows/SHA256SUMS-${{ steps.meta.outputs.version }}.txt
+            dist/windows/TypeEasy-${{ steps.meta.outputs.package_version }}-win64.zip
+            dist/windows/TypeEasy-Setup-v${{ steps.meta.outputs.package_version }}.exe
+            dist/windows/SHA256SUMS-${{ steps.meta.outputs.package_version }}.txt
           fail_on_unmatched_files: true
           generate_release_notes: true
