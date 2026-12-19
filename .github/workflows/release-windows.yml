@@ -29,6 +29,7 @@ jobs:
 
     steps:
       - name: Checkout repository
+        id: source
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.release_ref || github.ref }}
@@ -186,6 +187,7 @@ jobs:
         env:
           TYPEEASY_VERSION: ${{ steps.meta.outputs.package_version }}
           LEGACY_CPU_FLAGS: ${{ steps.meta.outputs.cpu_flags }}
+          TYPEEASY_SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
         run: |
           set -euo pipefail
           PKG="dist/windows/TypeEasy-${TYPEEASY_VERSION}-win64"
@@ -207,7 +209,7 @@ jobs:
             exit 1
           fi
           printf '%s\n' 'TypeEasy Legacy: x86-64-v2 CPU, without AVX/AVX2/BMI/FMA.' \
-            "Compiler flags: $LEGACY_CPU_FLAGS" "Source commit: $(git rev-parse HEAD)" \
+            "Compiler flags: $LEGACY_CPU_FLAGS" "Source commit: $TYPEEASY_SOURCE_COMMIT" \
             'OpenSSL retains its standard runtime CPU dispatch.' \
             'Validate startup and a sale on the actual client PC before rollout.' \
             > "$PKG/LEGACY-CPU.txt"
