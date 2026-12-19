@@ -6179,7 +6179,13 @@ static void te_stmt_index_assign(ASTNode *node) {
             char keybuf[1024];
             const char *key = te_map_key_coerce(access->right, keybuf, sizeof(keybuf));
             if (!key) { fprintf(stderr, "Error: Map key must be a string.\n"); return; }
-            ASTNode *new_val = build_item_from_value(value);
+            /* Issue #22: instantiate literals before storing them. The request
+             * owns the resulting value, never the reusable handler AST. */
+            TeValue rhs;
+            te_eval_value(value, &rhs);
+            if (g_vm.throw_flag) { te_val_free(&rhs); return; }
+            ASTNode *new_val = te_val_to_leaf(&rhs);
+            te_val_free(&rhs);
             ASTNode *pair = map_find_pair(map, key);
             if (pair) {
                 /* Libera el valor reemplazado si era propio (escalar); los
@@ -6212,7 +6218,11 @@ static void te_stmt_index_assign(ASTNode *node) {
             fprintf(stderr, "Error: index %d out of range (length=%d).\n", idx, len);
             return;
         }
-        ASTNode *new_item = build_item_from_value(value);
+        TeValue rhs;
+        te_eval_value(value, &rhs);
+        if (g_vm.throw_flag) { te_val_free(&rhs); return; }
+        ASTNode *new_item = te_val_to_leaf(&rhs);
+        te_val_free(&rhs);
         ASTNode *cur = list->left;
         ASTNode *prev = NULL;
         for (int k = 0; k < idx && cur; k++) { prev = cur; cur = cur->next; }

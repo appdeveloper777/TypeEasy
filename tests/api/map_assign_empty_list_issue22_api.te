@@ -1,0 +1,47 @@
+// Issue #22: index assignment must store a runtime instance of a literal.
+// Request teardown must never free the reusable handler/lambda AST.
+let RedactParsedMap = fn(raw) => {
+    let value = json_parse(raw);
+    value["padron"] = [];
+    return json_stringify(value);
+};
+let RedactParsedMapWithParsedEmpty = fn(raw) => {
+    let value = json_parse(raw);
+    let empty = json_parse("[]");
+    value["padron"] = empty;
+    return json_stringify(value);
+};
+
+endpoint {
+    [HttpGet("/health")]
+    async Health() { return json({ ok: true }); }
+
+    [HttpGet("/api/redacted")]
+    async Redacted() {
+        return json(RedactParsedMap("{\"padron\":[{\"id\":1}],\"indicadores\":{\"count\":1}}"));
+    }
+
+    [HttpGet("/api/redacted-workaround")]
+    async RedactedWorkaround() {
+        return json(RedactParsedMapWithParsedEmpty("{\"padron\":[{\"id\":1}],\"indicadores\":{\"count\":1}}"));
+    }
+
+    [HttpGet("/api/collections")]
+    async Collections() {
+        let n = 7;
+        let value = json_parse("{\"replace\":[1]}");
+        value["replace"] = [];
+        value["insert"] = [];
+        value["nested"] = [{count: n}, []];
+        value["map"] = {count: n};
+        let items = json_parse("[1,2,3]");
+        items[0] = [];
+        items[1] = [n];
+        items[2] = {count: n};
+        value["items"] = items;
+        let shared = json_parse("[]");
+        value["alias"] = shared;
+        shared.push(n);
+        return json(json_stringify(value));
+    }
+}
