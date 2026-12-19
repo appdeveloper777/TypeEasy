@@ -10,6 +10,10 @@ on:
         description: "Version a publicar (sin prefijo v)"
         required: false
         default: "0.0.1"
+      release_ref:
+        description: "Tag existente a reconstruir (ej. refs/tags/v0.1.18)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -21,16 +25,29 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_ref || github.ref }}
 
       - name: Resolve version
         id: meta
         shell: pwsh
+        env:
+          TYPEEASY_RELEASE_REF: ${{ inputs.release_ref }}
         run: |
           $eventName = "${{ github.event_name }}"
           $refName = "${{ github.ref_name }}"
           $inputVersion = "${{ github.event.inputs.version }}"
+          $releaseRef = $env:TYPEEASY_RELEASE_REF
 
-          if ($eventName -eq "push" -and $refName.StartsWith("v")) {
+          if (-not [string]::IsNullOrWhiteSpace($releaseRef)) {
+            if ($releaseRef -notmatch '^refs/tags/v(\d+\.\d+\.\d+)$') {
+              throw "release_ref debe ser un tag refs/tags/vX.Y.Z"
+            }
+            $version = $Matches[1]
+            if (-not [string]::IsNullOrWhiteSpace($inputVersion) -and $inputVersion -ne $version) {
+              throw "La version solicitada no coincide con release_ref"
+            }
+          } elseif ($eventName -eq "push" -and $refName.StartsWith("v")) {
             $version = $refName.Substring(1)
           } elseif (-not [string]::IsNullOrWhiteSpace($inputVersion)) {
             $version = $inputVersion
@@ -49,7 +66,6 @@ jobs:
           install: >-
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-libgomp
-            mingw-w64-x86_64-libmariadbclient
             mingw-w64-x86_64-pkgconf
             mingw-w64-x86_64-make
             mingw-w64-x86_64-cmake
@@ -80,6 +96,7 @@ jobs:
         id: openssl_libmariadb
         env:
           MARIADB_CC_VERSION: "3.4.8"
+          CFLAGS: "-std=gnu11"
         run: |
           set -euo pipefail
           # MSYS2 ships libmariadbclient compiled with Schannel; AWS NLB-fronted
@@ -88,6 +105,21 @@ jobs:
           DLL=$(bash scripts/build_mariadb_openssl_dll.sh | tail -n1)
           echo "Built: $DLL"
           test -f "$DLL"
+          # The MINGW64 binary package may be unavailable. Install the headers,
+          # import library and pkg-config metadata from this same source build.
+          BUILD_DIR="${RUNNER_TEMP:-/tmp}/mariadb-cc-build/mariadb-connector-c-${MARIADB_CC_VERSION}/build"
+          cmake -S "$BUILD_DIR/.." -B "$BUILD_DIR" \
+            -DCMAKE_INSTALL_PREFIX="$(cygpath -m "$MINGW_PREFIX")" \
+            -DINSTALL_LIBDIR=lib -DINSTALL_INCLUDEDIR=include/mariadb
+          cmake --build "$BUILD_DIR" --parallel 2
+          cmake --install "$BUILD_DIR"
+          cp -f "$DLL" "$MINGW_PREFIX/bin/libmariadb.dll"
+          pkg-config --exists libmariadb
+          mkdir -p .smoke
+          printf '#include <mysql.h>\nint main(void) { MYSQL *m = mysql_init(0); mysql_close(m); return 0; }\n' > .smoke/mariadb.c
+          gcc $(pkg-config --cflags libmariadb) .smoke/mariadb.c \
+            -o .smoke/mariadb.exe $(pkg-config --libs libmariadb)
+          .smoke/mariadb.exe
           # Use stable workspace-relative path so the next step (fresh shell)
           # finds the DLL without depending on $RUNNER_TEMP/cygpath.
           echo "LIBMARIADB_OPENSSL_DLL=dist/external/libmariadb.dll" >> "$GITHUB_ENV"
@@ -201,9 +233,10 @@ jobs:
             dist/windows/SHA256SUMS-${{ steps.meta.outputs.version }}.txt
 
       - name: Publish GitHub Release assets
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.meta.outputs.version }}
           files: |
             dist/windows/TypeEasy-${{ steps.meta.outputs.version }}-win64.zip
             dist/windows/TypeEasy-Setup-v${{ steps.meta.outputs.version }}.exe
