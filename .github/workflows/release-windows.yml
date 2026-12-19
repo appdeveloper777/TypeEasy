@@ -111,9 +111,22 @@ jobs:
           cmake -S "$BUILD_DIR/.." -B "$BUILD_DIR" \
             -DCMAKE_INSTALL_PREFIX="$(cygpath -m "$MINGW_PREFIX")" \
             -DINSTALL_LIBDIR=lib -DINSTALL_INCLUDEDIR=include/mariadb
-          cmake --build "$BUILD_DIR" --parallel 2
-          cmake --install "$BUILD_DIR"
+          # Only the connector libraries are needed; optional dynamic plugins
+          # are not part of the existing TypeEasy Windows package.
+          cmake --build "$BUILD_DIR" --target libmariadb mariadbclient --parallel 2
+          cmake --install "$BUILD_DIR" --component Development
+          mapfile -t IMPORT_LIBS < <(find "$BUILD_DIR/libmariadb" -maxdepth 1 -type f -name '*.dll.a')
+          test "${#IMPORT_LIBS[@]}" -eq 1
+          cp -f "${IMPORT_LIBS[0]}" "$MINGW_PREFIX/lib/libmariadb.dll.a"
           cp -f "$DLL" "$MINGW_PREFIX/bin/libmariadb.dll"
+          # Upstream creates its .pc file only on Unix; supply it for MinGW.
+          mkdir -p "$MINGW_PREFIX/lib/pkgconfig"
+          printf '%s\n' "prefix=$(cygpath -m "$MINGW_PREFIX")" \
+            'libdir=${prefix}/lib' 'includedir=${prefix}/include/mariadb' \
+            'Name: libmariadb' 'Description: MariaDB Connector/C' \
+            "Version: ${MARIADB_CC_VERSION}" \
+            'Libs: -L${libdir} -lmariadb' 'Cflags: -I${includedir}' \
+            > "$MINGW_PREFIX/lib/pkgconfig/libmariadb.pc"
           pkg-config --exists libmariadb
           mkdir -p .smoke
           printf '#include <mysql.h>\nint main(void) { MYSQL *m = mysql_init(0); mysql_close(m); return 0; }\n' > .smoke/mariadb.c
