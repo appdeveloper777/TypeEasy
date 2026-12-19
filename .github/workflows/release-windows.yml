@@ -196,7 +196,7 @@ jobs:
             # Check VEX instructions, AVX registers and BMI instructions which
             # cannot execute on the Ivy Bridge CPU used by the Legacy client.
             # REP BSF (disassembled as TZCNT) is backward compatible on that CPU.
-            if grep -Ein '(%(ymm|zmm)[0-9]+|[[:space:]](v[a-z0-9]+|andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)[[:space:]])' "$listing" > .smoke/unsupported-cpu.txt; then
+            if grep -Ein '(%(ymm|zmm)[0-9]+|[[:space:]](v[a-z0-9]+|andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)([[:space:]]|$))' "$listing" > .smoke/unsupported-cpu.txt; then
               head -n 20 .smoke/unsupported-cpu.txt
               echo "Legacy CPU audit failed: $file" >&2
               exit 1
